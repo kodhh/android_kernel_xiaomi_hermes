@@ -288,6 +288,7 @@ static enum power_supply_property battery_props[] = {
 	POWER_SUPPLY_PROP_CHARGE_NOW,
 	POWER_SUPPLY_PROP_CHARGE_AVG,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_CHARGE_ENABLED,
 };
 
 /* ///////////////////////////////////////////////////////////////////////////////////////// */
@@ -324,6 +325,36 @@ void charging_suspend_disable(void)
 
     suspend_discharging = 1;
     battery_charging_control(CHARGING_CMD_ENABLE,&charging_enable);
+}
+
+/*
+ * User requested charging state (exposed as
+ * /sys/class/power_supply/battery/charge_enabled).
+ *
+ * The flag is checked by the charging HW layer every time charging is
+ * enabled, so it also prevents the battery thread from turning charging
+ * back on. When charging is disabled we additionally kick the HW right
+ * away instead of waiting for the next battery thread period.
+ */
+static void battery_set_charge_enabled(int enable)
+{
+    U32 charging_enable;
+
+    Charger_enable_Flag = enable ? 1 : 0;
+
+    /*
+     * Do not force the charger on here: the battery thread decides whether
+     * charging is actually allowed (battery full, JEITA, hold mode, ...).
+     * Turning it off can be done immediately though.
+     */
+    if (Charger_enable_Flag == 0) {
+        charging_enable = false;
+        if (battery_charging_control)
+            battery_charging_control(CHARGING_CMD_ENABLE, &charging_enable);
+    }
+
+    battery_log(BAT_LOG_CRTI, "[BATTERY] charge_enabled = %d\n",
+                Charger_enable_Flag);
 }
 
 int read_tbat_value(void)
@@ -607,12 +638,45 @@ static int battery_get_property(struct power_supply *psy,
 		// battery cycle return 0
 		val->intval = 0;
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_ENABLED:
+		val->intval = Charger_enable_Flag;
+		break;
 	default:
 		ret = -EINVAL;
 		break;
 	}
 
 	return ret;
+}
+
+static int battery_set_property(struct power_supply *psy,
+				enum power_supply_property psp,
+				const union power_supply_propval *val)
+{
+	int ret = 0;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_ENABLED:
+		battery_set_charge_enabled(val->intval);
+		power_supply_changed(psy);
+		break;
+	default:
+		ret = -EINVAL;
+		break;
+	}
+
+	return ret;
+}
+
+static int battery_property_is_writeable(struct power_supply *psy,
+					 enum power_supply_property psp)
+{
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_ENABLED:
+		return 1;
+	default:
+		return 0;
+	}
 }
 
 /* wireless_data initialization */
@@ -659,6 +723,8 @@ static struct battery_data battery_main = {
 		.properties = battery_props,
 		.num_properties = ARRAY_SIZE(battery_props),
 		.get_property = battery_get_property,
+		.set_property = battery_set_property,
+		.property_is_writeable = battery_property_is_writeable,
 		},
 /* CC: modify to have a full power supply status */
 #if defined(CONFIG_POWER_EXT)
@@ -1460,11 +1526,7 @@ static ssize_t store_ChargerEnable(struct device *dev, struct device_attribute *
 	int charger_enable=0;
 
 	sscanf(buf, "%u", &charger_enable);
-
-	if(charger_enable<=0)
-		Charger_enable_Flag=0;
-	else
-		Charger_enable_Flag=1;
+	battery_set_charge_enabled(charger_enable > 0);
 
 	return size;
 }
