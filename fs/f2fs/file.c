@@ -191,6 +191,7 @@ static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
 		.nr_to_write = LONG_MAX,
 		.for_reclaim = 0,
 	};
+	unsigned int seq_id = 0;
 
 	if (unlikely(f2fs_readonly(inode->i_sb)))
 		return 0;
@@ -267,7 +268,7 @@ go_write:
 		goto out;
 	}
 sync_nodes:
-	ret = fsync_node_pages(sbi, inode, &wbc, atomic);
+	ret = fsync_node_pages(sbi, inode, &wbc, atomic, &seq_id);
 	if (ret)
 		goto out;
 
@@ -283,7 +284,7 @@ sync_nodes:
 		goto sync_nodes;
 	}
 
-	ret = wait_on_node_pages_writeback(sbi, ino);
+	ret = wait_on_node_pages_writeback(sbi, seq_id);
 	if (ret)
 		goto out;
 
@@ -737,7 +738,6 @@ int f2fs_setattr(struct dentry *dentry, struct iattr *attr)
 {
 	struct inode *inode = d_inode(dentry);
 	int err;
-	bool size_changed = false;
 
 	err = inode_change_ok(inode, attr);
 	if (err)
@@ -768,8 +768,6 @@ int f2fs_setattr(struct dentry *dentry, struct iattr *attr)
 			}
 			inode->i_mtime = inode->i_ctime = current_time(inode);
 		}
-
-		size_changed = true;
 	}
 
 	__setattr_copy(inode, attr);
@@ -782,8 +780,8 @@ int f2fs_setattr(struct dentry *dentry, struct iattr *attr)
 		}
 	}
 
-	/* file size may changed here */
-	f2fs_mark_inode_dirty_sync(inode, size_changed);
+	/* inode metadata may have changed here */
+	f2fs_mark_inode_dirty_sync(inode, true);
 
 	/* inode change will produce dirty node pages flushed by checkpoint */
 	f2fs_balance_fs(F2FS_I_SB(inode), true);
@@ -1567,6 +1565,7 @@ static int f2fs_ioc_setflags(struct file *filp, unsigned long arg)
 
 	inode->i_ctime = current_time(inode);
 	f2fs_set_inode_flags(inode);
+	f2fs_mark_inode_dirty_sync(inode, true);
 
 	inode_unlock(inode);
 out:

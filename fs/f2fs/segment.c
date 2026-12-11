@@ -363,8 +363,9 @@ static int __commit_inmem_pages(struct inode *inode,
 		if (page->mapping == inode->i_mapping) {
 			trace_f2fs_commit_inmem_page(page, INMEM);
 
-			set_page_dirty(page);
 			f2fs_wait_on_page_writeback(page, DATA, true);
+
+			set_page_dirty(page);
 			if (clear_page_dirty_for_io(page)) {
 				inode_dec_dirty_pages(inode);
 				remove_dirty_inode(inode);
@@ -534,6 +535,16 @@ static int submit_flush_wait(struct f2fs_sb_info *sbi, nid_t ino)
 			break;
 	}
 	return ret;
+}
+
+/*
+ * Flush the device cache before writing the final checkpoint block.  Without
+ * this, a sudden power-off can persist both checkpoint version blocks while
+ * the payload (NAT/SIT bitmaps, summaries, nat_bits) is still stale.
+ */
+int f2fs_flush_device_cache(struct f2fs_sb_info *sbi)
+{
+	return submit_flush_wait(sbi, 0);
 }
 
 static int issue_flush_thread(void *data)
@@ -1618,11 +1629,12 @@ static void update_sit_entry(struct f2fs_sb_info *sbi, block_t blkaddr, int del)
 			!f2fs_test_and_set_bit(offset, se->discard_map))
 			sbi->discard_blks--;
 
-		/* don't overwrite by SSR to keep node chain */
-		if (se->type == CURSEG_WARM_NODE) {
-			if (!f2fs_test_and_set_bit(offset, se->ckpt_valid_map))
-				se->ckpt_valid_blocks++;
-		}
+		/*
+		 * SSR should never reuse block which is checkpointed
+		 * or newly invalidated.
+		 */
+		if (!f2fs_test_and_set_bit(offset, se->ckpt_valid_map))
+			se->ckpt_valid_blocks++;
 	} else {
 		if (!f2fs_test_and_clear_bit(offset, se->cur_valid_map)) {
 #ifdef CONFIG_F2FS_CHECK_FS

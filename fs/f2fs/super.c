@@ -666,6 +666,16 @@ static int f2fs_drop_inode(struct inode *inode)
 			sb_start_intwrite(inode->i_sb);
 			f2fs_i_size_write(inode, 0);
 
+			/*
+			 * Make sure all data writes are submitted and completed
+			 * before truncating: otherwise a segment that still has
+			 * in-flight data can be marked free and later reused for
+			 * node blocks or other data after a sudden power-off.
+			 */
+			f2fs_submit_merged_bio_cond(F2FS_I_SB(inode),
+					inode, 0, 0, DATA, WRITE);
+			truncate_inode_pages_final(inode->i_mapping);
+
 			if (F2FS_HAS_BLOCKS(inode))
 				f2fs_truncate(inode);
 
