@@ -769,6 +769,47 @@ nla_put_failure:
 	return i4Status;
 }
 
+int mtk_cfg80211_vendor_set_country_code(struct wiphy
+		*wiphy, struct wireless_dev *wdev, const void *data,
+		int data_len)
+{
+	struct GLUE_INFO *prGlueInfo;
+	uint32_t rStatus;
+	uint32_t u4BufLen;
+	struct nlattr *attr;
+	uint8_t country[2] = {0};
+
+	ASSERT(wiphy && wdev);
+	if ((data == NULL) || (data_len == 0))
+		return -EINVAL;
+
+	DBGLOG(REQ, INFO,
+	       "vendor command: data_len=%d, iftype=%d\n", data_len,
+	       wdev->iftype);
+
+	attr = (struct nlattr *)data;
+	if (attr->nla_type == WIFI_ATTRIBUTE_COUNTRY_CODE) {
+		country[0] = *((uint8_t *)nla_data(attr));
+		country[1] = *((uint8_t *)nla_data(attr) + 1);
+	}
+
+	DBGLOG(REQ, INFO, "Set country code: %c%c\n", country[0],
+	       country[1]);
+
+	prGlueInfo = wlanGetGlueInfo();
+	if (!prGlueInfo)
+		return -EFAULT;
+
+	rStatus = kalIoctl(prGlueInfo, wlanoidSetCountryCode,
+			   country, 2, FALSE, FALSE, TRUE, &u4BufLen);
+	if (rStatus != WLAN_STATUS_SUCCESS) {
+		DBGLOG(REQ, ERROR, "Set country code error: %x\n", rStatus);
+		return -EFAULT;
+	}
+
+	return 0;
+}
+
 int mtk_cfg80211_vendor_llstats_get_info(struct wiphy *wiphy, struct wireless_dev *wdev, const void *data, int data_len)
 {
 	INT_32 i4Status = -EINVAL;

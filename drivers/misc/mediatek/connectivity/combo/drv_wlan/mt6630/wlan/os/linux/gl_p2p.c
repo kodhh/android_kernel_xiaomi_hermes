@@ -636,6 +636,7 @@
 #include "debug.h"
 #include "wlan_lib.h"
 #include "gl_wext.h"
+#include "gl_vendor.h"
 #include <linux/poll.h>
 
 #include <linux/kmod.h>
@@ -838,6 +839,30 @@ static struct cfg80211_ops mtk_p2p_config_ops = {
 	.testmode_cmd = mtk_p2p_cfg80211_testmode_cmd,
 #endif
 #endif
+};
+
+/* The HAL sends the country-code vendor command to the AP/P2P interface,
+ * which is created on the P2P wiphy. Register the command there as well.
+ */
+static struct wiphy_vendor_command mtk_p2p_vendor_ops[] = {
+	{
+	 {
+	  .vendor_id = GOOGLE_OUI,
+	  .subcmd = WIFI_SUBCMD_SET_COUNTRY},
+	 .flags = WIPHY_VENDOR_CMD_NEED_WDEV | WIPHY_VENDOR_CMD_NEED_NETDEV,
+	 .doit = mtk_cfg80211_vendor_set_country_code},
+	{
+	 {
+	  .vendor_id = GOOGLE_OUI,
+	  .subcmd = WIFI_SUBCMD_SET_COUNTRY_CODE},
+	 .flags = WIPHY_VENDOR_CMD_NEED_WDEV | WIPHY_VENDOR_CMD_NEED_NETDEV,
+	 .doit = mtk_cfg80211_vendor_set_country_code},
+	{
+	 {
+	  .vendor_id = GOOGLE_OUI,
+	  .subcmd = WIFI_SUBCMD_SET_COUNTRY_CODE_AOSP},
+	 .flags = WIPHY_VENDOR_CMD_NEED_WDEV | WIPHY_VENDOR_CMD_NEED_NETDEV,
+	 .doit = mtk_cfg80211_vendor_set_country_code},
 };
 
 /* There isn't a lot of sense in it, but you can transmit anything you like */
@@ -1664,6 +1689,8 @@ BOOLEAN glP2pCreateWirelessDevice(P_GLUE_INFO_T prGlueInfo)
 	prWiphy->bands[IEEE80211_BAND_5GHZ] = &mtk_band_5ghz;
 
 	prWiphy->mgmt_stypes = mtk_cfg80211_default_mgmt_stypes;
+	prWiphy->vendor_commands = mtk_p2p_vendor_ops;
+	prWiphy->n_vendor_commands = ARRAY_SIZE(mtk_p2p_vendor_ops);
 	prWiphy->max_remain_on_channel_duration = 5000;
 	prWiphy->n_cipher_suites = 5;
 	prWiphy->cipher_suites = (const u32 *)cipher_suites;

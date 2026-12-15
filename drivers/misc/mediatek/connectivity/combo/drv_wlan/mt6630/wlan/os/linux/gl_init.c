@@ -1062,6 +1062,24 @@ static struct wiphy_vendor_command mtk_wlan_vendor_ops[] = {
 	  .subcmd = GSCAN_SUBCMD_SET_HOTLIST},
 	 .flags = WIPHY_VENDOR_CMD_NEED_WDEV | WIPHY_VENDOR_CMD_NEED_NETDEV,
 	 .doit = mtk_cfg80211_vendor_set_hotlist},
+	{
+	 {
+	  .vendor_id = GOOGLE_OUI,
+	  .subcmd = WIFI_SUBCMD_SET_COUNTRY},
+	 .flags = WIPHY_VENDOR_CMD_NEED_WDEV | WIPHY_VENDOR_CMD_NEED_NETDEV,
+	 .doit = mtk_cfg80211_vendor_set_country_code},
+	{
+	 {
+	  .vendor_id = GOOGLE_OUI,
+	  .subcmd = WIFI_SUBCMD_SET_COUNTRY_CODE},
+	 .flags = WIPHY_VENDOR_CMD_NEED_WDEV | WIPHY_VENDOR_CMD_NEED_NETDEV,
+	 .doit = mtk_cfg80211_vendor_set_country_code},
+	{
+	 {
+	  .vendor_id = GOOGLE_OUI,
+	  .subcmd = WIFI_SUBCMD_SET_COUNTRY_CODE_AOSP},
+	 .flags = WIPHY_VENDOR_CMD_NEED_WDEV | WIPHY_VENDOR_CMD_NEED_NETDEV,
+	 .doit = mtk_cfg80211_vendor_set_country_code},
 	/*Link Layer Statistics */
 	/*{
 	   {
