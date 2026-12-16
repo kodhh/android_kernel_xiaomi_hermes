@@ -44,6 +44,7 @@ static void *__dma_alloc_coherent(struct device *dev, size_t size,
 		flags |= GFP_DMA;
 	if (IS_ENABLED(CONFIG_DMA_CMA)) {
 		struct page *page;
+		void *cpu_addr;
 
 		size = PAGE_ALIGN(size);
 		page = dma_alloc_from_contiguous(dev, size >> PAGE_SHIFT,
@@ -52,7 +53,9 @@ static void *__dma_alloc_coherent(struct device *dev, size_t size,
 			return NULL;
 
 		*dma_handle = phys_to_dma(dev, page_to_phys(page));
-		return page_address(page);
+		cpu_addr = page_address(page);
+		memset(cpu_addr, 0, size);
+		return cpu_addr;
 	} else {
 		return swiotlb_alloc_coherent(dev, size, dma_handle, flags);
 	}
@@ -92,10 +95,17 @@ static void *__dma_alloc_noncoherent(struct device *dev, size_t size,
 	ptr = __dma_alloc_coherent(dev, size, dma_handle, flags, attrs);
 	if (!ptr)
 		goto no_mem;
-	map = kmalloc(sizeof(struct page *) << order, 
-			flags & ~(GFP_DMA | GFP_DMA32));
-	if (!map)
-		goto no_map;
+
+	if (!(flags & __GFP_WAIT))
+		return ptr;
+
+	map = kmalloc(sizeof(struct page *) << order,
+			(flags & ~(GFP_DMA | GFP_DMA32)) | __GFP_NOWARN);
+	if (!map) {
+		map = vmalloc(sizeof(struct page *) << order);
+		if (!map)
+			goto no_map;
+	}
 
 	/* remove any dirty cache lines on the kernel alias */
 	__dma_flush_range(ptr, ptr + size);
@@ -106,7 +116,7 @@ static void *__dma_alloc_noncoherent(struct device *dev, size_t size,
 		map[i] = page + i;
 	coherent_ptr = vmap(map, size >> PAGE_SHIFT, VM_MAP,
 			    pgprot_dmacoherent(pgprot_default));
-	kfree(map);
+	kvfree(map);
 	if (!coherent_ptr)
 		goto no_map;
 
@@ -125,7 +135,9 @@ static void __dma_free_noncoherent(struct device *dev, size_t size,
 {
 	void *swiotlb_addr = phys_to_virt(dma_to_phys(dev, dma_handle));
 
-	vunmap(vaddr);
+	size = PAGE_ALIGN(size);
+	if (find_vm_area(vaddr))
+		vunmap(vaddr);
 	__dma_free_coherent(dev, size, swiotlb_addr, dma_handle, attrs);
 }
 
