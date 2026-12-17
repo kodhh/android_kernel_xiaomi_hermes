@@ -84,6 +84,9 @@ static void *__alloc_from_pool(size_t size, struct page **ret_page)
 	}
 	spin_unlock_irqrestore(&pool->lock, flags);
 
+	if (ptr)
+		memset(ptr, 0, size);
+
 	return ptr;
 }
 
@@ -405,7 +408,8 @@ static int __init atomic_pool_init(void)
 		page = dma_alloc_from_contiguous(NULL, nr_pages,
 						 get_order(pool->size));
 	if (!page)
-		page = alloc_pages(GFP_KERNEL | __GFP_NOWARN | __GFP_NORETRY,
+		page = alloc_pages(GFP_KERNEL | GFP_DMA | __GFP_NOWARN |
+				   __GFP_NORETRY,
 				   get_order(pool->size));
 	if (!page)
 		goto no_mem;
