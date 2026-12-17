@@ -24,11 +24,109 @@
 #include <linux/dma-contiguous.h>
 #include <linux/vmalloc.h>
 #include <linux/swiotlb.h>
+#include <linux/bitmap.h>
+#include <linux/spinlock.h>
 
 #include <asm/cacheflush.h>
 
 struct dma_map_ops *dma_ops;
 EXPORT_SYMBOL(dma_ops);
+
+#define DEFAULT_DMA_COHERENT_POOL_SIZE	SZ_1M
+
+struct dma_pool {
+	size_t size;
+	spinlock_t lock;
+	void *vaddr;
+	unsigned long *bitmap;
+	unsigned long nr_pages;
+	struct page **pages;
+};
+
+static struct dma_pool atomic_pool = {
+	.size = DEFAULT_DMA_COHERENT_POOL_SIZE,
+};
+
+static int __init early_coherent_pool(char *p)
+{
+	atomic_pool.size = memparse(p, &p);
+	return 0;
+}
+early_param("coherent_pool", early_coherent_pool);
+
+static void *__alloc_from_pool(size_t size, struct page **ret_page)
+{
+	struct dma_pool *pool = &atomic_pool;
+	unsigned int count = PAGE_ALIGN(size) >> PAGE_SHIFT;
+	unsigned int pageno;
+	unsigned long flags;
+	void *ptr = NULL;
+	unsigned long align_mask;
+
+	if (!pool->vaddr) {
+		WARN_ONCE(1, "coherent pool not initialised!\n");
+		return NULL;
+	}
+
+	align_mask = (1 << get_order(size)) - 1;
+
+	spin_lock_irqsave(&pool->lock, flags);
+	pageno = bitmap_find_next_zero_area(pool->bitmap, pool->nr_pages,
+					    0, count, align_mask);
+	if (pageno < pool->nr_pages) {
+		bitmap_set(pool->bitmap, pageno, count);
+		ptr = pool->vaddr + PAGE_SIZE * pageno;
+		*ret_page = pool->pages[pageno];
+	} else {
+		pr_err_once("ERROR: %u KiB atomic DMA coherent pool is too small!\n"
+			    "Please increase it with coherent_pool= kernel parameter!\n",
+			    (unsigned)pool->size / 1024);
+	}
+	spin_unlock_irqrestore(&pool->lock, flags);
+
+	return ptr;
+}
+
+static bool __in_atomic_pool(void *start, size_t size)
+{
+	struct dma_pool *pool = &atomic_pool;
+	void *end = start + size;
+	void *pool_start = pool->vaddr;
+	void *pool_end = pool->vaddr + pool->size;
+
+	if (!pool->vaddr)
+		return false;
+
+	if (start < pool_start || start >= pool_end)
+		return false;
+
+	if (end <= pool_end)
+		return true;
+
+	WARN(1, "Wrong coherent size(%p-%p) from atomic pool(%p-%p)\n",
+	     start, end - 1, pool_start, pool_end - 1);
+
+	return false;
+}
+
+static int __free_from_pool(void *start, size_t size)
+{
+	struct dma_pool *pool = &atomic_pool;
+	unsigned long pageno, count;
+	unsigned long flags;
+
+	if (!__in_atomic_pool(start, size))
+		return 0;
+
+	pageno = (start - pool->vaddr) >> PAGE_SHIFT;
+	count = size >> PAGE_SHIFT;
+
+	spin_lock_irqsave(&pool->lock, flags);
+	bitmap_clear(pool->bitmap, pageno, count);
+	spin_unlock_irqrestore(&pool->lock, flags);
+
+	return 1;
+}
 
 static void *__dma_alloc_coherent(struct device *dev, size_t size,
 				  dma_addr_t *dma_handle, gfp_t flags,
@@ -42,6 +140,16 @@ static void *__dma_alloc_coherent(struct device *dev, size_t size,
 	if (IS_ENABLED(CONFIG_ZONE_DMA) &&
 	    dev->coherent_dma_mask <= DMA_BIT_MASK(32))
 		flags |= GFP_DMA;
+
+	if (!(flags & __GFP_WAIT)) {
+		struct page *page = NULL;
+		void *addr = __alloc_from_pool(size, &page);
+
+		if (addr)
+			*dma_handle = phys_to_dma(dev, page_to_phys(page));
+		return addr;
+	}
+
 	if (IS_ENABLED(CONFIG_DMA_CMA)) {
 		struct page *page;
 		void *cpu_addr;
@@ -56,9 +164,9 @@ static void *__dma_alloc_coherent(struct device *dev, size_t size,
 		cpu_addr = page_address(page);
 		memset(cpu_addr, 0, size);
 		return cpu_addr;
-	} else {
-		return swiotlb_alloc_coherent(dev, size, dma_handle, flags);
 	}
+
+	return swiotlb_alloc_coherent(dev, size, dma_handle, flags);
 }
 
 static void __dma_free_coherent(struct device *dev, size_t size,
@@ -69,6 +177,10 @@ static void __dma_free_coherent(struct device *dev, size_t size,
 		WARN_ONCE(1, "Use an actual device structure for DMA allocation\n");
 		return;
 	}
+
+	size = PAGE_ALIGN(size);
+	if (__free_from_pool(vaddr, size))
+		return;
 
 	if (IS_ENABLED(CONFIG_DMA_CMA)) {
 		phys_addr_t paddr = dma_to_phys(dev, dma_handle);
@@ -96,7 +208,7 @@ static void *__dma_alloc_noncoherent(struct device *dev, size_t size,
 	if (!ptr)
 		goto no_mem;
 
-	if (!(flags & __GFP_WAIT))
+	if (!(flags & __GFP_WAIT) || __in_atomic_pool(ptr, size))
 		return ptr;
 
 	map = kmalloc(sizeof(struct page *) << order,
@@ -136,6 +248,10 @@ static void __dma_free_noncoherent(struct device *dev, size_t size,
 	void *swiotlb_addr = phys_to_virt(dma_to_phys(dev, dma_handle));
 
 	size = PAGE_ALIGN(size);
+	if (__in_atomic_pool(vaddr, size)) {
+		__dma_free_coherent(dev, size, vaddr, dma_handle, attrs);
+		return;
+	}
 	if (find_vm_area(vaddr))
 		vunmap(vaddr);
 	__dma_free_coherent(dev, size, swiotlb_addr, dma_handle, attrs);
@@ -265,6 +381,62 @@ struct dma_map_ops coherent_swiotlb_dma_ops = {
 	.mapping_error = swiotlb_dma_mapping_error,
 };
 EXPORT_SYMBOL(coherent_swiotlb_dma_ops);
+
+static int __init atomic_pool_init(void)
+{
+	struct dma_pool *pool = &atomic_pool;
+	pgprot_t prot = pgprot_dmacoherent(pgprot_default);
+	unsigned long nr_pages = pool->size >> PAGE_SHIFT;
+	unsigned long *bitmap;
+	struct page *page = NULL;
+	struct page **pages;
+	int bitmap_size = BITS_TO_LONGS(nr_pages) * sizeof(long);
+	int i;
+
+	bitmap = kzalloc(bitmap_size, GFP_KERNEL);
+	if (!bitmap)
+		goto no_bitmap;
+
+	pages = kzalloc(nr_pages * sizeof(struct page *), GFP_KERNEL);
+	if (!pages)
+		goto no_pages;
+
+	if (IS_ENABLED(CONFIG_DMA_CMA))
+		page = dma_alloc_from_contiguous(NULL, nr_pages,
+						 get_order(pool->size));
+	if (!page)
+		page = alloc_pages(GFP_KERNEL | __GFP_NOWARN | __GFP_NORETRY,
+				   get_order(pool->size));
+	if (!page)
+		goto no_mem;
+
+	for (i = 0; i < nr_pages; i++)
+		pages[i] = page + i;
+
+	pool->vaddr = vmap(pages, nr_pages, VM_MAP, prot);
+	if (!pool->vaddr)
+		goto no_map;
+
+	spin_lock_init(&pool->lock);
+	pool->pages = pages;
+	pool->bitmap = bitmap;
+	pool->nr_pages = nr_pages;
+	pr_info("DMA: preallocated %u KiB pool for atomic allocations\n",
+		(unsigned)pool->size / 1024);
+	return 0;
+
+no_map:
+	__free_pages(page, get_order(pool->size));
+no_mem:
+	kfree(pages);
+no_pages:
+	kfree(bitmap);
+no_bitmap:
+	pr_err("DMA: failed to allocate %u KiB pool for atomic coherent allocation\n",
+	       (unsigned)pool->size / 1024);
+	return -ENOMEM;
+}
+postcore_initcall(atomic_pool_init);
 
 void __init arm64_swiotlb_init(void)
 {
