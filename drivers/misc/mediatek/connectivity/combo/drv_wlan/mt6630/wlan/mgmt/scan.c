@@ -741,20 +741,15 @@
 #define REPLICATED_BEACON_FRESH_PERIOD          (10000)
 #define REPLICATED_BEACON_STRENGTH_THRESHOLD    (32)
 
-/* Hysteresis to prevent roaming/ping-pong on small RSSI fluctuations.
- * Value is in dBm units (applied as step>>1). 5GHz is more fluctuation-prone.
- */
-#define ROAMING_NO_SWING_RCPI_STEP              (20)
-#define ROAMING_NO_SWING_RCPI_STEP_5G           (28)
+#define ROAMING_NO_SWING_RCPI_STEP              (10)
 
 #define RSSI_HI_5GHZ	(-60)
 #define RSSI_MED_5GHZ	(-70)
 #define RSSI_LO_5GHZ	(-80)
 
-/* Prefer 5GHz, but avoid over-preferring marginal 5GHz links. */
-#define PREF_HI_5GHZ	(15)
-#define PREF_MED_5GHZ	(10)
-#define PREF_LO_5GHZ	(5)
+#define PREF_HI_5GHZ	(20)
+#define PREF_MED_5GHZ	(15)
+#define PREF_LO_5GHZ	(10)
 
 INT_32 rssiRangeHi = RSSI_HI_5GHZ;
 INT_32 rssiRangeMed = RSSI_MED_5GHZ;
@@ -2515,12 +2510,9 @@ INT_32 scanResultsAdjust5GPref(P_BSS_DESC_T prBssDesc)
 		else if (rssi >= rssiRangeLo)
 			rssi += pref5GhzLo;
 	}
-	/* Reduce chances of roam ping-pong, especially on 5GHz. */
-	if (prBssDesc->fgIsConnected) {
-		UINT_8 ucNoSwingStep = (prBssDesc->eBand == BAND_5G) ?
-			ROAMING_NO_SWING_RCPI_STEP_5G : ROAMING_NO_SWING_RCPI_STEP;
-		rssi += (ucNoSwingStep >> 1);
-	}
+	/* Reduce chances of roam ping-pong */
+	if (prBssDesc->fgIsConnected)
+		rssi += (ROAMING_NO_SWING_RCPI_STEP >> 1);
 
 	if (prBssDesc->eBand == BAND_5G || prBssDesc->fgIsConnected)
 		DBGLOG(SCN, TRACE, "Adjust 5G band RSSI: " MACSTR " band=%d, orgRssi=%d afterRssi=%d\n",
