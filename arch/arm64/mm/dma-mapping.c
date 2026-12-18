@@ -84,9 +84,6 @@ static void *__alloc_from_pool(size_t size, struct page **ret_page)
 	}
 	spin_unlock_irqrestore(&pool->lock, flags);
 
-	if (ptr)
-		memset(ptr, 0, size);
-
 	return ptr;
 }
 
