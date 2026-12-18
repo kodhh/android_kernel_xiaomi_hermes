@@ -619,6 +619,9 @@ static unsigned long count_last_access_sdio = 0;
 static unsigned long count_last_access_uart = 0;
 static unsigned long jiffies_last_poll = 0;
 
+/* Prevent race condition when wmt_dev_tm_temp_query is called concurrently */
+static OSAL_UNSLEEPABLE_LOCK g_temp_query_spinlock;
+
 static INT32 wmt_dev_tra_sdio_update(VOID)
 {
 	count_last_access_sdio += 1;
@@ -691,23 +694,34 @@ INT32 wmt_dev_tm_temp_query(VOID)
 
 	static INT32 temp_table[HISTORY_NUM] = { 99 };	/* not query yet. */
 	static INT32 idx_temp_table;
-	static struct timeval query_time, now_time;
+	static struct timeval query_time;
 
+	INT32 temp_table_snapshot[HISTORY_NUM];
+	INT32 idx_temp_table_snapshot;
+	struct timeval query_time_snapshot;
+	struct timeval now_time;
 	INT8 query_cond = 0;
 	INT8 ctemp = 0;
 	INT32 current_temp = 0;
 	INT32 index = 0;
 	MTK_WCN_BOOL bRet = MTK_WCN_BOOL_FALSE;
 
+	/* Work on snapshots so concurrent callers cannot see half-updated state. */
+	osal_lock_unsleepable_lock(&g_temp_query_spinlock);
+	osal_memcpy(temp_table_snapshot, temp_table, sizeof(temp_table));
+	osal_memcpy(&query_time_snapshot, &query_time, sizeof(query_time));
+	idx_temp_table_snapshot = idx_temp_table;
+	osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
+
 	/* Query condition 1: */
 	/* If we have the high temperature records on the past, we continue to query/monitor */
 	/* the real temperature until cooling */
 	for (index = 0; index < HISTORY_NUM; index++) {
-		if (temp_table[index] >= TEMP_THRESHOLD) {
+		if (temp_table_snapshot[index] >= TEMP_THRESHOLD) {
 			query_cond = 1;
 			WMT_INFO_FUNC
 			    ("high temperature (current temp = %d), we must keep querying temp temperature..\n",
-			     temp_table[index]);
+			     temp_table_snapshot[index]);
 		}
 	}
 
@@ -742,16 +756,16 @@ INT32 wmt_dev_tm_temp_query(VOID)
 	/* If the query time exceeds the a certain of period, refresh temp table. */
 	/*  */
 	if (!query_cond) {
-		if ((now_time.tv_sec < query_time.tv_sec) ||	/* time overflow, we refresh temp table again for simplicity! */
-		    ((now_time.tv_sec > query_time.tv_sec) &&
-		     (now_time.tv_sec - query_time.tv_sec) > REFRESH_TIME)) {
+		if ((now_time.tv_sec < query_time_snapshot.tv_sec) ||	/* time overflow, we refresh temp table again for simplicity! */
+		    ((now_time.tv_sec > query_time_snapshot.tv_sec) &&
+		     (now_time.tv_sec - query_time_snapshot.tv_sec) > REFRESH_TIME)) {
 			query_cond = 1;
 
 			WMT_INFO_FUNC
 			    ("It is long time (> %d sec) not to query, we must query temp temperature..\n",
 			     REFRESH_TIME);
 			for (index = 0; index < HISTORY_NUM; index++) {
-				temp_table[index] = 99;
+				temp_table_snapshot[index] = 99;
 			}
 		}
 	}
@@ -762,9 +776,11 @@ INT32 wmt_dev_tm_temp_query(VOID)
 		if (bRet == MTK_WCN_BOOL_TRUE)
 		{
 		    ctemp = mtk_wcn_wmt_therm_ctrl(WMTTHERM_READ);
-		    bRet = mtk_wcn_wmt_therm_ctrl(WMTTHERM_DISABLE);
-			if(bRet == MTK_WCN_BOOL_TRUE)
-		    	wmt_lib_notify_stp_sleep();
+		    mtk_wcn_wmt_therm_ctrl(WMTTHERM_DISABLE);
+		    /* Follow begonia: do not notify STP sleep after a thermal
+		     * query. Letting STP stay awake avoids an unnecessary
+		     * sleep -> wakeup (wait for ACT) cycle on Wi-Fi traffic.
+		     */
 			if (0 != (ctemp & 0x80))
 			{
 				ctemp &= 0x7f;
@@ -779,26 +795,49 @@ INT32 wmt_dev_tm_temp_query(VOID)
 			if (MTK_WCN_BOOL_TRUE == wmt_lib_is_therm_ctrl_support())
 				WMT_WARN_FUNC("thermal function enable command failed, set current_temp = 0x%x \n", current_temp);
 		}
-		idx_temp_table = (idx_temp_table + 1) % HISTORY_NUM;
-		temp_table[idx_temp_table] = current_temp;
-		do_gettimeofday(&query_time);
 
-		WMT_DBG_FUNC("[Thermal] current_temp = 0x%x \n", current_temp);
+		/* Only commit if no other caller advanced the table in the meantime. */
+		osal_lock_unsleepable_lock(&g_temp_query_spinlock);
+		if (idx_temp_table_snapshot == idx_temp_table) {
+			osal_memcpy(temp_table, temp_table_snapshot, sizeof(temp_table));
+			idx_temp_table = (idx_temp_table + 1) % HISTORY_NUM;
+			temp_table[idx_temp_table] = current_temp;
+			do_gettimeofday(&query_time);
+			index = -1;
+		} else {
+			index = idx_temp_table;
+		}
+		osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
+
+		if (index == -1)
+			WMT_DBG_FUNC("[Thermal] current_temp = 0x%x \n", current_temp);
+		else
+			WMT_WARN_FUNC("[Thermal] current_temp update skipped, idx changed (%d, %d)\n",
+				      idx_temp_table_snapshot, index);
 	} else {
-		current_temp = temp_table[idx_temp_table];
-		idx_temp_table = (idx_temp_table + 1) % HISTORY_NUM;
-		temp_table[idx_temp_table] = current_temp;
+		/* Return the last value committed by another caller if one raced us. */
+		osal_lock_unsleepable_lock(&g_temp_query_spinlock);
+		if (idx_temp_table_snapshot == idx_temp_table) {
+			current_temp = temp_table[idx_temp_table];
+			idx_temp_table = (idx_temp_table + 1) % HISTORY_NUM;
+			temp_table[idx_temp_table] = current_temp;
+		} else {
+			current_temp = temp_table[idx_temp_table];
+		}
+		osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
 	}
 
 	/*  */
 	/* Dump information */
 	/*  */
+	osal_lock_unsleepable_lock(&g_temp_query_spinlock);
 	WMT_DBG_FUNC("[Thermal] idx_temp_table = %d\n", idx_temp_table);
 	WMT_DBG_FUNC("[Thermal] now.time = %ld, query.time = %ld, REFRESH_TIME = %d\n",
 		     now_time.tv_sec, query_time.tv_sec, REFRESH_TIME);
 
 	WMT_DBG_FUNC("[0] = %d, [1] = %d, [2] = %d, [3] = %d, [4] = %d\n----\n",
 		     temp_table[0], temp_table[1], temp_table[2], temp_table[3], temp_table[4]);
+	osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
 
 	return current_temp;
 }
@@ -1382,6 +1421,7 @@ static int WMT_init(void)
 	/*static allocate chrdev */
 	gWmtInitDone = 0;
 	init_waitqueue_head((wait_queue_head_t *) &gWmtInitWq);
+	osal_unsleepable_lock_init(&g_temp_query_spinlock);
 
 	stp_drv_init();
 
@@ -1495,6 +1535,8 @@ static int WMT_init(void)
 static void WMT_exit(void)
 {
 	dev_t dev = MKDEV(gWmtMajor, 0);
+
+	osal_unsleepable_lock_deinit(&g_temp_query_spinlock);
 
 #if CONSYS_EARLYSUSPEND_ENABLE
 #ifdef CONFIG_MTK_COMBO_COMM_APO

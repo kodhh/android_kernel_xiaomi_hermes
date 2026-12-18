@@ -1301,11 +1301,21 @@ static inline INT32 _stp_psm_do_wait(MTKSTP_PSM_T *stp_psm, MTKSTP_PSM_STATE_T s
 	INT32 i = 0;
 	INT32 limit = POLL_WAIT_TIME / POLL_WAIT;
 
+	if (state < 0 || state >= STP_PSM_MAX_STATE)
+		return STP_PSM_OPERATION_FAIL;
+
 	while (_stp_psm_get_state(stp_psm) != state && i < limit) {
-		osal_sleep_ms(POLL_WAIT);
 		i++;
-		STP_PSM_INFO_FUNC("STP is waiting state for %s, i=%d, state = %d\n",
-				  g_psm_state[state], i, _stp_psm_get_state(stp_psm));
+		/* Follow begonia: only print the first few waits and warn early,
+		 * instead of logging every 20ms poll at INFO level.
+		 */
+		if (i < 3)
+			STP_PSM_INFO_FUNC("STP is waiting state for %s, i=%d, state = %d\n",
+					  g_psm_state[state], i, _stp_psm_get_state(stp_psm));
+		osal_sleep_ms(POLL_WAIT);
+		if (i == 10)
+			STP_PSM_WARN_FUNC("-Wait for %s takes %d msec\n", g_psm_state[state],
+					  i * POLL_WAIT);
 	}
 
 	if (i == limit) {
