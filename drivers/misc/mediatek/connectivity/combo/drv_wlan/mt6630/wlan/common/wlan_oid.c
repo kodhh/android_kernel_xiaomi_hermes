@@ -11981,20 +11981,17 @@ wlanoidSetRoamingCtrl (
     )
 {
 	CMD_ROAMING_CTRL_T rRoamingCtrl;
-	UINT_8 fgEnableSuspend = *(PUINT_8)pvSetBuffer;
+	BOOLEAN fgIsSuspend = *(PUINT_8)pvSetBuffer;
 
 	kalMemZero(&rRoamingCtrl, sizeof(rRoamingCtrl));
-	/* fgEnableSuspend: TRUE when entering suspend, FALSE when resuming.
-	 * Disable roaming detection during suspend to avoid spurious roam/disconnect
-	 * events around suspend-resume transitions.
-	 */
-	rRoamingCtrl.fgEnable = (fgEnableSuspend == TRUE) ? FALSE : TRUE;
-	/* u2RcpiLowThr: RCPI threshold to trigger roaming event.
-	 * 57 RCPI ~= -81 dBm. Keep conservative to avoid over-eager roaming.
-	 */
-	rRoamingCtrl.u2RcpiLowThr = 57;
+	/* fgEnable:  enable roaming detect or not, in suspend, don't trigger roaming */
+	rRoamingCtrl.fgEnable = !fgIsSuspend;
+	#if 0
+	/* u2RcpiLowThr: RCPI threshold to trigger roaming event */
+	rRoamingCtrl.u2RcpiLowThr = (fgEnable == TRUE) ? 57:57;
 	/* ucRoamingRetryLimit: at most how many times report roaming discovery if roaming failed last time */
 	rRoamingCtrl.ucRoamingRetryLimit = 0;
+	#endif
 
 	return wlanSendSetQueryCmd(prAdapter,
             CMD_ID_ROAMING_CONTROL,
