@@ -512,21 +512,6 @@ typedef struct {
 
 #define GOOGLE_OUI 0x001A11
 
-/* Wi-Fi HAL vendor commands used for setting the regulatory country code.
- * The MTK HAL used by this ROM sends 0x0006, other MTK branches use 0x0005,
- * and AOSP uses 0x100E. Accept all three so 5GHz SoftAp is not rejected.
- */
-typedef enum {
-	WIFI_SUBCMD_SET_COUNTRY_CODE = 0x0005,
-	WIFI_SUBCMD_SET_COUNTRY = 0x0006,
-	WIFI_SUBCMD_SET_COUNTRY_CODE_AOSP = 0x100E,
-} WIFI_COUNTRY_SUB_COMMAND;
-
-typedef enum {
-	WIFI_ATTRIBUTE_COUNTRY_CODE = 7,
-	ANDR_WIFI_ATTRIBUTE_COUNTRY = 4,
-} WIFI_COUNTRY_ATTRIBUTE;
-
 typedef enum {
 	/* don't use 0 as a valid subcommand */
 	VENDOR_NL80211_SUBCMD_UNSPECIFIED,
@@ -642,9 +627,6 @@ int mtk_cfg80211_vendor_get_scan_results(struct wiphy *wiphy, struct wireless_de
 					const void *data, int data_len);
 
 int mtk_cfg80211_vendor_get_channel_list(struct wiphy *wiphy, struct wireless_dev *wdev,
-					const void *data, int data_len);
-
-int mtk_cfg80211_vendor_set_country_code(struct wiphy *wiphy, struct wireless_dev *wdev,
 					const void *data, int data_len);
 
 int mtk_cfg80211_vendor_llstats_get_info(struct wiphy *wiphy, struct wireless_dev *wdev,
