@@ -2419,6 +2419,7 @@ VOID wlanSetSuspendMode(P_GLUE_INFO_T prGlueInfo, BOOLEAN fgEnable)
 {
 	struct net_device *prDev = NULL;
 	UINT_32 u4SetInfoLen = 0;
+	UINT_32 u4PacketFilter = 0;
 
 	if (!prGlueInfo)
 		return;
@@ -2430,6 +2431,56 @@ VOID wlanSetSuspendMode(P_GLUE_INFO_T prGlueInfo, BOOLEAN fgEnable)
 	prDev = prGlueInfo->prDevHandler;
 	if (!prDev)
 		return;
+
+	u4PacketFilter = prGlueInfo->prAdapter->u4OsPacketFilter & (~PARAM_PACKET_FILTER_P2P_MASK);
+	if (kalIoctl(prGlueInfo,
+		     wlanoidSetCurrentPacketFilter,
+		     &u4PacketFilter,
+		     sizeof(u4PacketFilter), FALSE, FALSE, TRUE, &u4SetInfoLen) != WLAN_STATUS_SUCCESS)
+		DBGLOG(INIT, ERROR, "set packet filter failed.\n");
+
+#if !CFG_SUPPORT_DROP_ALL_MC_PACKET
+	if (u4PacketFilter & PARAM_PACKET_FILTER_MULTICAST) {
+		if (fgEnable) {
+			UINT_8 aucMCAddress[ETH_ALEN] = { 0x33, 0x33, 0, 0, 0, 1 };
+
+			if (kalIoctl(prGlueInfo,
+				     wlanoidSetMulticastList, aucMCAddress, ETH_ALEN,
+				     FALSE, FALSE, TRUE, &u4SetInfoLen) != WLAN_STATUS_SUCCESS)
+				DBGLOG(INIT, ERROR, "set IPv6 RA multicast address failed.\n");
+		} else {
+			struct netdev_hw_addr *ha;
+			PUINT_8 prMCAddrList = NULL;
+			UINT_32 i = 0;
+
+			down(&g_halt_sem);
+			if (g_u4HaltFlag) {
+				up(&g_halt_sem);
+				return;
+			}
+
+			prMCAddrList = kalMemAlloc(MAX_NUM_GROUP_ADDR * ETH_ALEN, VIR_MEM_TYPE);
+			if (!prMCAddrList) {
+				up(&g_halt_sem);
+				DBGLOG(INIT, ERROR, "allocate multicast list failed.\n");
+			} else {
+				netdev_for_each_mc_addr(ha, prDev) {
+					if (i < MAX_NUM_GROUP_ADDR) {
+						kalMemCopy(prMCAddrList + i * ETH_ALEN, ha->addr, ETH_ALEN);
+						i++;
+					}
+				}
+				up(&g_halt_sem);
+
+				if (kalIoctl(prGlueInfo,
+					     wlanoidSetMulticastList, prMCAddrList, i * ETH_ALEN,
+					     FALSE, FALSE, TRUE, &u4SetInfoLen) != WLAN_STATUS_SUCCESS)
+					DBGLOG(INIT, ERROR, "restore multicast list failed.\n");
+				kalMemFree(prMCAddrList, VIR_MEM_TYPE, MAX_NUM_GROUP_ADDR * ETH_ALEN);
+			}
+		}
+	}
+#endif
 
 	kalSetNetAddressFromInterface(prGlueInfo, prDev, fgEnable);
 }
