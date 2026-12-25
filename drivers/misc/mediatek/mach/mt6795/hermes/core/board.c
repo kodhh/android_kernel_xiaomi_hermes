@@ -600,7 +600,7 @@ EXPORT_SYMBOL(mt_wifi_power_off);
         .dat_drv_sd_18_ddr50	= 2,
         .data_pins            = 4,
         .data_offset          = 0,
-        .flags                = MSDC_SYS_SUSPEND,   
+        .flags                = MSDC_SYS_SUSPEND | MSDC_CD_PIN_EN | MSDC_REMOVABLE | MSDC_HIGHSPEED | MSDC_UHS1 | MSDC_DDR,
         .dat0rddly            = 0,
         .dat1rddly            = 0,
         .dat2rddly            = 0,
@@ -615,7 +615,7 @@ EXPORT_SYMBOL(mt_wifi_power_off);
         .ett_count            = 0, //should be same with ett_settings array size
         .host_function        = MSDC_SD,
         .boot	                = 0,
-        .cd_level             = MSDC_CD_HIGH,
+        .cd_level             = MSDC_CD_LOW,   /* MSDC1_INS EINT is low-active */
     };
 #endif
 #endif
