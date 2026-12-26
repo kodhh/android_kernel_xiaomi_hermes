@@ -812,6 +812,10 @@ Retry_Sense:
 				srb->result = SAM_STAT_GOOD;
 				srb->sense_buffer[0] = 0x0;
 
+			} else if (srb->cmnd[0] == ATA_16 ||
+				   srb->cmnd[0] == ATA_12) {
+				/* Leave ATA pass-through sense data unchanged. */
+
 			/* If there was a problem, report an unspecified
 			 * hardware error to prevent the higher layers from
 			 * entering an infinite retry loop.
