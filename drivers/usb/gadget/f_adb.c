@@ -203,25 +203,27 @@ static struct usb_descriptor_header *ss_adb_descs[] = {
 	NULL,
 };
 
-static void adb_debug_read_copy_from_user(char __user *buf, struct usb_request *req)
+static void adb_debug_read_copy_from_user(char __user *buf,
+					  struct usb_request *req, size_t count)
 {
-	if (sizeof(debuginfo) == req->length) {
+	if (sizeof(debuginfo) == count) {
 		unsigned long ret;
-		ret = copy_from_user(req->buf, buf, req->length);
+		ret = copy_from_user(req->buf, buf, count);
 		if (ret != 0) {
 			pr_err("copy_from_user fail\n");
 		}
 	}
 }
 
-static void adb_debug_read_copy_to_user(char __user *buf, struct usb_request *req)
+static void adb_debug_read_copy_to_user(char __user *buf,
+					struct usb_request *req, size_t count)
 {
 	debuginfo *dbg = (debuginfo *) req->buf;
 
 	if (dbg != NULL && dbg->command == A_DBUG && dbg->headtoken == DBGHEADTOKEN
 	    && dbg->tailtoken == DBGTAILTOKEN) {
 		unsigned long ret;
-		ret = copy_to_user(buf, req->buf, req->length);
+		ret = copy_to_user(buf, req->buf, count);
 		if (ret != 0) {
 			pr_err("copy_to_user fail\n");
 		}
@@ -402,6 +404,8 @@ static ssize_t adb_read(struct file *fp, char __user *buf, size_t count, loff_t 
 	struct usb_request *req;
 	int r = count, xfer;
 	int ret;
+	int maxp;
+	size_t request_count;
 	static DEFINE_RATELIMIT_STATE(ratelimit, 1 * HZ, 10);
 
 	pr_debug("%s %s %d: (%d)\n", __FILE__, __func__, __LINE__, (int)count);
@@ -435,10 +439,18 @@ static ssize_t adb_read(struct file *fp, char __user *buf, size_t count, loff_t 
 		goto done;
 	}
 
+	maxp = usb_endpoint_maxp(dev->ep_out->desc);
+	/* Preserve exact-length debug packet injection. */
+	request_count = bitdebug_enabled ? count : round_up(count, maxp);
+	if (request_count > ADB_BULK_BUFFER_SIZE) {
+		r = -EINVAL;
+		goto done;
+	}
+
  requeue_req:
 	/* queue a request */
 	req = dev->rx_req;
-	req->length = count;
+	req->length = request_count;
 	dev->rx_done = 0;
 
 	/*
@@ -453,7 +465,7 @@ static ssize_t adb_read(struct file *fp, char __user *buf, size_t count, loff_t 
 		req->short_not_ok = 0;
 
 	if (bitdebug_enabled == 1) {
-		adb_debug_read_copy_from_user(buf, req);
+		adb_debug_read_copy_from_user(buf, req, count);
 	}
 
 	ret = usb_ep_queue(dev->ep_out, req, GFP_ATOMIC);
@@ -468,7 +480,7 @@ static ssize_t adb_read(struct file *fp, char __user *buf, size_t count, loff_t 
 
 		if (bitdebug_enabled == 1) {
 			if (ret == -EINPROGRESS) {
-				adb_debug_read_copy_to_user(buf, req);
+				adb_debug_read_copy_to_user(buf, req, count);
 				goto done;
 			}
 		}
