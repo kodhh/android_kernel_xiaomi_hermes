@@ -85,7 +85,8 @@ ENTRY(sha2_ce_transform)
 	ld1		{v12.4s-v15.4s}, [x8]
 
 	/* load state */
-	ld1		{dgav.4s, dgbv.4s}, [x0]
+	add		x9, x0, #:lo12:sha256_ce_offsetof_state
+	ld1		{dgav.4s, dgbv.4s}, [x9]
 
 	/* load sha256_ce_state::finalize */
 	ldr		w4, [x0, #:lo12:sha256_ce_offsetof_finalize]
@@ -148,6 +149,6 @@ CPU_LE(	rev32		v19.16b, v19.16b	)
 	b		1b
 
 	/* store new state */
-3:	st1		{dgav.4s, dgbv.4s}, [x0]
+3:	st1		{dgav.4s, dgbv.4s}, [x9]
 	ret
 ENDPROC(sha2_ce_transform)
