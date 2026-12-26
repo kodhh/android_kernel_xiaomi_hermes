@@ -253,7 +253,7 @@ static int ccm_decrypt(struct aead_request *req)
 	scatterwalk_map_and_copy(buf, req->src, req->cryptlen - authsize,
 				 authsize, 0);
 
-	if (memcmp(mac, buf, authsize))
+	if (crypto_memneq(mac, buf, authsize))
 		return -EBADMSG;
 	return 0;
 }

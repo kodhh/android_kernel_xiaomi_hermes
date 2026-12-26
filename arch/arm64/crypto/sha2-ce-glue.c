@@ -50,8 +50,15 @@ static int sha256_ce_finup(struct shash_desc *desc, const u8 *data,
 			   unsigned int len, u8 *out)
 {
 	struct sha256_ce_state *sctx = shash_desc_ctx(desc);
-	bool finalize = !sctx->sst.count && !(len % SHA256_BLOCK_SIZE);
+	bool finalize = !sctx->sst.count && !(len % SHA256_BLOCK_SIZE) && len;
 
+	/*
+	 * Export the struct offsets as absolute symbols for the CE asm instead
+	 * of hardcoding them: hermes' struct sha256_state has 'count' before
+	 * 'state', unlike the 4.9 layout the asm was written for.
+	 */
+	ASM_EXPORT(sha256_ce_offsetof_state,
+		   offsetof(struct sha256_ce_state, sst.state));
 	ASM_EXPORT(sha256_ce_offsetof_count,
 		   offsetof(struct sha256_ce_state, sst.count));
 	ASM_EXPORT(sha256_ce_offsetof_finalize,

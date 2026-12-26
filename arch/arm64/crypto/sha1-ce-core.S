@@ -78,8 +78,9 @@ ENTRY(sha1_ce_transform)
 	ld1r		{k3.4s}, [x6]
 
 	/* load state */
-	ld1		{dgav.4s}, [x0]
-	ldr		dgb, [x0, #16]
+	add		x9, x0, #:lo12:sha1_ce_offsetof_state
+	ld1		{dgav.4s}, [x9]
+	ldr		dgb, [x9, #16]
 
 	/* load sha1_ce_state::finalize */
 	ldr		w4, [x0, #:lo12:sha1_ce_offsetof_finalize]
@@ -144,7 +145,7 @@ CPU_LE(	rev32		v11.16b, v11.16b	)
 	b		1b
 
 	/* store new state */
-3:	st1		{dgav.4s}, [x0]
-	str		dgb, [x0, #16]
+3:	st1		{dgav.4s}, [x9]
+	str		dgb, [x9, #16]
 	ret
 ENDPROC(sha1_ce_transform)
