@@ -1923,6 +1923,40 @@ static int addrconf_ifid_gre(u8 *eui, struct net_device *dev)
 	return __ipv6_isatap_ifid(eui, *(__be32 *)dev->dev_addr);
 }
 
+static int addrconf_ifid_none(u8 *eui, struct net_device *dev)
+{
+	struct in6_addr lladdr;
+	u8 *p = dev->perm_addr;
+	int i;
+
+	/*
+	 * L3 TUN devices have addr_len == 0 and no EUI-48/64 hardware address.
+	 * Inherit an existing link-local if userspace already configured one;
+	 * otherwise generate a random IID once and cache it in dev->perm_addr
+	 * so repeated NETDEV_UP/CHANGE events reuse the same link-local address
+	 * (addrconf runs under rtnl_lock).
+	 */
+	if (!ipv6_get_lladdr(dev, &lladdr, IFA_F_TENTATIVE)) {
+		memcpy(eui, lladdr.s6_addr + 8, 8);
+		return 0;
+	}
+
+	for (i = 0; i < 8; i++) {
+		if (p[i])
+			break;
+	}
+	if (i == 8) {
+		get_random_bytes(p, 8);
+		if (!p[7])
+			p[7] = 1;	/* avoid all-zero IID */
+	}
+
+	memcpy(eui, p, 8);
+	eui[0] &= 0xfe;		/* clear multicast bit (RFC 4941) */
+	eui[0] |= 0x02;		/* set local/admin bit (random IID) */
+	return 0;
+}
+
 static int ipv6_generate_eui64(u8 *eui, struct net_device *dev)
 {
     /* MTK_NET_CHANGES */
@@ -1945,6 +1979,8 @@ static int ipv6_generate_eui64(u8 *eui, struct net_device *dev)
 		return addrconf_ifid_eui64(eui, dev);
 	case ARPHRD_IEEE1394:
 		return addrconf_ifid_ieee1394(eui, dev);
+	case ARPHRD_NONE:
+		return addrconf_ifid_none(eui, dev);
 	}
 	return -1;
 }
@@ -2865,7 +2901,8 @@ static void addrconf_dev_config(struct net_device *dev)
 	    (dev->type != ARPHRD_ARCNET) &&
 	    (dev->type != ARPHRD_INFINIBAND) &&
 	    (dev->type != ARPHRD_IEEE802154) &&
-	    (dev->type != ARPHRD_IEEE1394)) {
+	    (dev->type != ARPHRD_IEEE1394) &&
+	    (dev->type != ARPHRD_NONE)) {
 		/* Alas, we support only Ethernet autoconfiguration. */
 		return;
 	}
