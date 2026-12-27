@@ -109,6 +109,8 @@ static int mtk_wmt_func_on_background(void);
 #endif /*CONFIG_MTK_COMBO_COMM_APO end*/
 #endif
 
+/* Prevent race condition when wmt_dev_tm_temp_query is called concurrently. */
+static OSAL_UNSLEEPABLE_LOCK g_temp_query_spinlock;
 
 #if CONSYS_EARLYSUSPEND_ENABLE
 #ifdef CONFIG_MTK_COMBO_COMM_APO
@@ -689,15 +691,25 @@ INT32 wmt_dev_tm_temp_query(VOID)
 #define TEMP_THRESHOLD   65
 #define REFRESH_TIME    300	/* sec */
 
-	static INT32 temp_table[HISTORY_NUM] = { 99 };	/* not query yet. */
-	static INT32 idx_temp_table;
-	static struct timeval query_time, now_time;
+	static INT32 s_temp_table[HISTORY_NUM] = { 99 };	/* not query yet. */
+	static INT32 s_idx_temp_table;
+	static struct timeval s_query_time;
+
+	INT32 temp_table[HISTORY_NUM];
+	INT32 idx_temp_table;
+	struct timeval query_time, now_time;
 
 	INT8 query_cond = 0;
 	INT8 ctemp = 0;
 	INT32 current_temp = 0;
 	INT32 index = 0;
 	MTK_WCN_BOOL bRet = MTK_WCN_BOOL_FALSE;
+
+	osal_lock_unsleepable_lock(&g_temp_query_spinlock);
+	osal_memcpy(temp_table, s_temp_table, sizeof(s_temp_table));
+	osal_memcpy(&query_time, &s_query_time, sizeof(struct timeval));
+	idx_temp_table = s_idx_temp_table;
+	osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
 
 	/* Query condition 1: */
 	/* If we have the high temperature records on the past, we continue to query/monitor */
@@ -779,26 +791,53 @@ INT32 wmt_dev_tm_temp_query(VOID)
 			if (MTK_WCN_BOOL_TRUE == wmt_lib_is_therm_ctrl_support())
 				WMT_WARN_FUNC("thermal function enable command failed, set current_temp = 0x%x \n", current_temp);
 		}
-		idx_temp_table = (idx_temp_table + 1) % HISTORY_NUM;
-		temp_table[idx_temp_table] = current_temp;
-		do_gettimeofday(&query_time);
 
-		WMT_DBG_FUNC("[Thermal] current_temp = 0x%x \n", current_temp);
+		osal_lock_unsleepable_lock(&g_temp_query_spinlock);
+		if (idx_temp_table == s_idx_temp_table) {
+			osal_memcpy(s_temp_table, temp_table, sizeof(s_temp_table));
+			s_idx_temp_table = (s_idx_temp_table + 1) % HISTORY_NUM;
+			s_temp_table[s_idx_temp_table] = current_temp;
+			do_gettimeofday(&s_query_time);
+			index = -1;
+		} else {
+			index = s_idx_temp_table;
+		}
+		osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
+
+		if (index == -1)
+			WMT_DBG_FUNC("[Thermal] current_temp = 0x%x \n", current_temp);
+		else
+			WMT_WARN_FUNC("Temperature(0x%x) update failed due to concurrent query (%d, %d)",
+				      current_temp, idx_temp_table, index);
 	} else {
-		current_temp = temp_table[idx_temp_table];
-		idx_temp_table = (idx_temp_table + 1) % HISTORY_NUM;
-		temp_table[idx_temp_table] = current_temp;
+		osal_lock_unsleepable_lock(&g_temp_query_spinlock);
+		if (idx_temp_table == s_idx_temp_table) {
+			current_temp = s_temp_table[s_idx_temp_table];
+			s_idx_temp_table = (s_idx_temp_table + 1) % HISTORY_NUM;
+			s_temp_table[s_idx_temp_table] = current_temp;
+			index = -1;
+		} else {
+			current_temp = s_temp_table[s_idx_temp_table];
+			index = s_idx_temp_table;
+		}
+		osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
+
+		if (index != -1)
+			WMT_DBG_FUNC("Use last valid temperature (0x%x) due to concurrent query (%d, %d)",
+				     current_temp, idx_temp_table, index);
 	}
 
 	/*  */
 	/* Dump information */
 	/*  */
-	WMT_DBG_FUNC("[Thermal] idx_temp_table = %d\n", idx_temp_table);
+	osal_lock_unsleepable_lock(&g_temp_query_spinlock);
+	WMT_DBG_FUNC("[Thermal] s_idx_temp_table = %d, idx_temp_table = %d\n",
+		     s_idx_temp_table, idx_temp_table);
 	WMT_DBG_FUNC("[Thermal] now.time = %ld, query.time = %ld, REFRESH_TIME = %d\n",
-		     now_time.tv_sec, query_time.tv_sec, REFRESH_TIME);
-
+		     now_time.tv_sec, s_query_time.tv_sec, REFRESH_TIME);
 	WMT_DBG_FUNC("[0] = %d, [1] = %d, [2] = %d, [3] = %d, [4] = %d\n----\n",
-		     temp_table[0], temp_table[1], temp_table[2], temp_table[3], temp_table[4]);
+		     s_temp_table[0], s_temp_table[1], s_temp_table[2], s_temp_table[3], s_temp_table[4]);
+	osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
 
 	return current_temp;
 }
@@ -1382,6 +1421,7 @@ static int WMT_init(void)
 	/*static allocate chrdev */
 	gWmtInitDone = 0;
 	init_waitqueue_head((wait_queue_head_t *) &gWmtInitWq);
+	osal_unsleepable_lock_init(&g_temp_query_spinlock);
 
 	stp_drv_init();
 
@@ -1510,6 +1550,7 @@ static void WMT_exit(void)
 #endif /*CONFIG_MTK_COMBO_COMM_APO end*/
 #endif
     wmt_lib_deinit();
+	osal_unsleepable_lock_deinit(&g_temp_query_spinlock);
     
 #if CFG_WMT_DBG_SUPPORT
 	wmt_dev_dbg_remove();

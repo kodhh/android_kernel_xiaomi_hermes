@@ -158,6 +158,8 @@ static struct work_struct gPwrOnOffWork;
 UINT32 g_es_lr_flag_for_quick_sleep = 1;	/* for ctrl quick sleep flag */
 UINT32 g_es_lr_flag_for_lpbk_onoff = 0;	/* for ctrl lpbk on off */
 OSAL_SLEEPABLE_LOCK g_es_lr_lock;
+/* Prevent race condition when wmt_dev_tm_temp_query is called concurrently. */
+static OSAL_UNSLEEPABLE_LOCK g_temp_query_spinlock;
 
 #ifdef CONFIG_EARLYSUSPEND
 
@@ -1854,14 +1856,26 @@ long wmt_dev_tm_temp_query(void)
 #define TEMP_THRESHOLD   65
 #define REFRESH_TIME    300	/* sec */
 
-	static INT32 temp_table[HISTORY_NUM] = { 99 };	/* not query yet. */
-	static INT32 idx_temp_table;
-	static struct timeval query_time, now_time;
+	static INT32 s_temp_table[HISTORY_NUM] = { 99 };	/* not query yet. */
+	static INT32 s_idx_temp_table;
+	static struct timeval s_query_time;
+
+	INT32 temp_table[HISTORY_NUM];
+	INT32 idx_temp_table;
+	struct timeval query_time, now_time;
 
 	INT8 query_cond = 0;
 	INT32 current_temp = 0;
 	INT32 index = 0;
 	long return_temp = 0;
+
+	/* Work on a snapshot so concurrent callers do not race on static state. */
+	osal_lock_unsleepable_lock(&g_temp_query_spinlock);
+	osal_memcpy(temp_table, s_temp_table, sizeof(s_temp_table));
+	osal_memcpy(&query_time, &s_query_time, sizeof(struct timeval));
+	idx_temp_table = s_idx_temp_table;
+	osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
+
 	/* Query condition 1: */
 	/* If we have the high temperature records on the past, we continue to query/monitor */
 	/* the real temperature until cooling */
@@ -1921,26 +1935,53 @@ long wmt_dev_tm_temp_query(void)
 		current_temp = mtk_wcn_wmt_therm_ctrl(WMTTHERM_READ);
 		mtk_wcn_wmt_therm_ctrl(WMTTHERM_DISABLE);
 		wmt_lib_notify_stp_sleep();
-		idx_temp_table = (idx_temp_table + 1) % HISTORY_NUM;
-		temp_table[idx_temp_table] = current_temp;
-		do_gettimeofday(&query_time);
 
-		WMT_INFO_FUNC("[Thermal] current_temp = 0x%x\n", (current_temp & 0xFF));
+		osal_lock_unsleepable_lock(&g_temp_query_spinlock);
+		if (idx_temp_table == s_idx_temp_table) {
+			osal_memcpy(s_temp_table, temp_table, sizeof(s_temp_table));
+			s_idx_temp_table = (s_idx_temp_table + 1) % HISTORY_NUM;
+			s_temp_table[s_idx_temp_table] = current_temp;
+			do_gettimeofday(&s_query_time);
+			index = -1;
+		} else {
+			index = s_idx_temp_table;
+		}
+		osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
+
+		if (index == -1)
+			WMT_INFO_FUNC("[Thermal] current_temp = 0x%x\n", (current_temp & 0xFF));
+		else
+			WMT_ERR_FUNC("Temperature(0x%x) update failed due to concurrent query (%d, %d)",
+				     (current_temp & 0xFF), idx_temp_table, index);
 	} else {
-		current_temp = temp_table[idx_temp_table];
-		idx_temp_table = (idx_temp_table + 1) % HISTORY_NUM;
-		temp_table[idx_temp_table] = current_temp;
+		osal_lock_unsleepable_lock(&g_temp_query_spinlock);
+		if (idx_temp_table == s_idx_temp_table) {
+			current_temp = s_temp_table[s_idx_temp_table];
+			s_idx_temp_table = (s_idx_temp_table + 1) % HISTORY_NUM;
+			s_temp_table[s_idx_temp_table] = current_temp;
+			index = -1;
+		} else {
+			current_temp = s_temp_table[s_idx_temp_table];
+			index = s_idx_temp_table;
+		}
+		osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
+
+		if (index != -1)
+			WMT_DBG_FUNC("Use last valid temperature (0x%x) due to concurrent query (%d, %d)",
+				     (current_temp & 0xFF), idx_temp_table, index);
 	}
 
 	/*  */
 	/* Dump information */
 	/*  */
-	WMT_DBG_FUNC("[Thermal] idx_temp_table = %d\n", idx_temp_table);
-	WMT_DBG_FUNC("[Thermal] now.time = %d, query.time = %d, REFRESH_TIME = %d\n", now_time.tv_sec,
-		     query_time.tv_sec, REFRESH_TIME);
-
+	osal_lock_unsleepable_lock(&g_temp_query_spinlock);
+	WMT_DBG_FUNC("[Thermal] s_idx_temp_table = %d, idx_temp_table = %d\n",
+		     s_idx_temp_table, idx_temp_table);
+	WMT_DBG_FUNC("[Thermal] now.time = %d, query.time = %d, REFRESH_TIME = %d\n",
+		     now_time.tv_sec, s_query_time.tv_sec, REFRESH_TIME);
 	WMT_DBG_FUNC("[0] = %d, [1] = %d, [2] = %d, [3] = %d, [4] = %d\n----\n",
-		     temp_table[0], temp_table[1], temp_table[2], temp_table[3], temp_table[4]);
+		     s_temp_table[0], s_temp_table[1], s_temp_table[2], s_temp_table[3], s_temp_table[4]);
+	osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
 
 	return_temp = ((current_temp & 0x80) == 0x0) ? current_temp : (-1) * (current_temp & 0x7f);
 
@@ -2535,6 +2576,7 @@ static int WMT_init(void)
 #endif
 
 	WMT_INFO_FUNC("wmt_dev register thermal cb\n");
+	osal_unsleepable_lock_init(&g_temp_query_spinlock);
 	wmt_lib_register_thermal_ctrl_cb(wmt_dev_tm_temp_query);
 
 	wmt_dev_bgw_desense_init();
@@ -2600,6 +2642,7 @@ static void WMT_exit(void)
 	wmt_dev_bgw_desense_deinit();
 
 	wmt_lib_register_thermal_ctrl_cb(NULL);
+	osal_unsleepable_lock_deinit(&g_temp_query_spinlock);
 
 	wmt_lib_deinit();
 
