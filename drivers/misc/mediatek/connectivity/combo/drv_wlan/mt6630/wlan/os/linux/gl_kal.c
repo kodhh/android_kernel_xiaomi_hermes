@@ -1862,6 +1862,7 @@ kalIndicateStatusAndComplete(IN P_GLUE_INFO_T prGlueInfo, IN WLAN_STATUS eStatus
 	case WLAN_STATUS_SCAN_COMPLETE:
 		/* indicate scan complete event */
 		wext_indicate_wext_event(prGlueInfo, SIOCGIWSCAN, NULL, 0);
+		kalStopScanWatchdog(prGlueInfo);
 
 		/* 1. reset first for newly incoming request */
 		GLUE_ACQUIRE_SPIN_LOCK(prGlueInfo, SPIN_LOCK_NET_DEV);
@@ -4038,6 +4039,118 @@ VOID kalScanDone(IN P_GLUE_INFO_T prGlueInfo, IN ENUM_KAL_NETWORK_TYPE_INDEX_T e
 	wlanCheckSystemConfiguration(prGlueInfo->prAdapter);
 
 	kalIndicateStatusAndComplete(prGlueInfo, WLAN_STATUS_SCAN_COMPLETE, NULL, 0);
+}
+
+#define CFG_SCAN_WATCHDOG_TIMEOUT_SEC   12
+
+/*----------------------------------------------------------------------------*/
+/*!
+* \brief This routine handles the host-side scan watchdog expiry.
+*
+* If firmware does not deliver EVENT_SCAN_DONE, the pending cfg80211 scan
+* request must be completed with aborted=TRUE; otherwise cfg80211/wificond
+* keeps the driver busy (NL80211_CMD_TRIGGER_SCAN returns -EBUSY) until
+* the interface is brought down or the device is rebooted.
+*
+* \param[in] ulData Pointer to GLUE_INFO_T
+*
+* \retval none
+*/
+/*----------------------------------------------------------------------------*/
+static VOID kalScanWatchdogTimeout(IN unsigned long ulData)
+{
+	P_GLUE_INFO_T prGlueInfo = (P_GLUE_INFO_T) ulData;
+	struct cfg80211_scan_request *prScanRequest = NULL;
+	GLUE_SPIN_LOCK_DECLARATION();
+
+	ASSERT(prGlueInfo);
+
+	GLUE_ACQUIRE_SPIN_LOCK(prGlueInfo, SPIN_LOCK_NET_DEV);
+	if (prGlueInfo->prScanRequest != NULL) {
+		prScanRequest = prGlueInfo->prScanRequest;
+		prGlueInfo->prScanRequest = NULL;
+	}
+	GLUE_RELEASE_SPIN_LOCK(prGlueInfo, SPIN_LOCK_NET_DEV);
+
+	if (prScanRequest == NULL)
+		return;
+
+	DBGLOG(REQ, WARN, "Scan watchdog expired, aborting pending cfg80211 scan\n");
+	/* cfg80211_scan_done() only sets ->aborted and queues cfg80211_wq in 3.10,
+	 * so it is safe to call from timer (softirq) context.
+	 */
+	cfg80211_scan_done(prScanRequest, TRUE);
+
+	/* Reset driver SCN/AIS FSM in the MGMT thread context via mailbox. */
+	schedule_work(&prGlueInfo->rScanRecoveryWork);
+}
+
+/*----------------------------------------------------------------------------*/
+/*!
+* \brief Process-context work item which asks the MGMT thread to abort the
+*        stuck scan in firmware / SCN FSM.
+*
+* \param[in] prWork Pointer to work_struct in GLUE_INFO_T
+*
+* \retval none
+*/
+/*----------------------------------------------------------------------------*/
+static VOID kalScanRecoveryWorkHandler(IN struct work_struct *prWork)
+{
+	P_GLUE_INFO_T prGlueInfo = container_of(prWork, GLUE_INFO_T, rScanRecoveryWork);
+	P_MSG_HDR_T prForceAbortMsg;
+	P_ADAPTER_T prAdapter;
+
+	ASSERT(prGlueInfo);
+
+	if (test_bit(GLUE_FLAG_HALT_BIT, &prGlueInfo->ulFlag))
+		return;
+
+	prAdapter = prGlueInfo->prAdapter;
+	if (prAdapter == NULL)
+		return;
+
+	prForceAbortMsg = (P_MSG_HDR_T) cnmMemAlloc(prAdapter, RAM_TYPE_MSG, sizeof(MSG_HDR_T));
+	if (prForceAbortMsg == NULL)
+		return;
+
+	prForceAbortMsg->eMsgId = MID_AIS_SCN_SCAN_FORCE_ABORT;
+	mboxSendMsg(prAdapter, MBOX_ID_0, prForceAbortMsg, MSG_SEND_METHOD_BUF);
+}
+
+VOID kalScanWatchdogInit(IN P_GLUE_INFO_T prGlueInfo)
+{
+	ASSERT(prGlueInfo);
+
+	init_timer(&prGlueInfo->rScanWatchdogTimer);
+	prGlueInfo->rScanWatchdogTimer.function = kalScanWatchdogTimeout;
+	prGlueInfo->rScanWatchdogTimer.data = (unsigned long) prGlueInfo;
+	INIT_WORK(&prGlueInfo->rScanRecoveryWork, kalScanRecoveryWorkHandler);
+}
+
+VOID kalScanWatchdogUninit(IN P_GLUE_INFO_T prGlueInfo)
+{
+	ASSERT(prGlueInfo);
+
+	del_timer_sync(&prGlueInfo->rScanWatchdogTimer);
+	cancel_work_sync(&prGlueInfo->rScanRecoveryWork);
+}
+
+VOID kalStartScanWatchdog(IN P_GLUE_INFO_T prGlueInfo)
+{
+	ASSERT(prGlueInfo);
+
+	del_timer(&prGlueInfo->rScanWatchdogTimer);
+	prGlueInfo->rScanWatchdogTimer.expires =
+		jiffies + CFG_SCAN_WATCHDOG_TIMEOUT_SEC * HZ;
+	add_timer(&prGlueInfo->rScanWatchdogTimer);
+}
+
+VOID kalStopScanWatchdog(IN P_GLUE_INFO_T prGlueInfo)
+{
+	ASSERT(prGlueInfo);
+
+	del_timer(&prGlueInfo->rScanWatchdogTimer);
 }
 
 /*----------------------------------------------------------------------------*/

@@ -669,6 +669,63 @@ VOID scnFsmMsgAbort(IN P_ADAPTER_T prAdapter, IN P_MSG_HDR_T prMsgHdr)
 
 /*----------------------------------------------------------------------------*/
 /*!
+* \brief Force abort the current scan from the host watchdog.
+*
+* When firmware never delivers EVENT_SCAN_DONE, the glue layer has already
+* completed the pending cfg80211 scan request; this message resets the SCN FSM
+* so subsequent scans are not rejected as busy/duplicate.
+*
+* \param[in] prAdapter Pointer to ADAPTER_T
+* \param[in] prMsgHdr  Pointer to MSG_HDR_T (freed here)
+*
+* \return none
+*/
+/*----------------------------------------------------------------------------*/
+VOID scnFsmForceAbort(IN P_ADAPTER_T prAdapter, IN P_MSG_HDR_T prMsgHdr)
+{
+	P_SCAN_INFO_T prScanInfo;
+	P_SCAN_PARAM_T prScanParam;
+	CMD_SCAN_CANCEL rCmdScanCancel;
+
+	ASSERT(prAdapter);
+
+	if (prMsgHdr)
+		cnmMemFree(prAdapter, prMsgHdr);
+
+	prScanInfo = &(prAdapter->rWifiVar.rScanInfo);
+	prScanParam = &prScanInfo->rScanParam;
+
+	if (prScanInfo->eCurrentState == SCAN_STATE_IDLE)
+		return;
+
+	DBGLOG(SCN, WARN, "Force abort scan: state=%d seq=%d bssIdx=%d\n",
+	       prScanInfo->eCurrentState, prScanParam->ucSeqNum, prScanParam->ucBssIndex);
+
+	/* cancel the scan in firmware domain */
+	rCmdScanCancel.ucSeqNum = prScanParam->ucSeqNum;
+	rCmdScanCancel.ucIsExtChannel = (UINT_8) FALSE;
+	wlanSendSetQueryCmd(prAdapter,
+			    CMD_ID_SCAN_CANCEL,
+			    TRUE,
+			    FALSE,
+			    FALSE,
+			    NULL, NULL, sizeof(CMD_SCAN_CANCEL), (PUINT_8) &rCmdScanCancel, NULL, 0);
+
+	/* generate scan-done event for caller (cfg80211 was already completed
+	 * by the watchdog) so AIS FSM can return to its normal state)
+	 */
+	scnFsmGenerateScanDoneMsg(prAdapter,
+				  prScanParam->ucSeqNum,
+				  prScanParam->ucBssIndex, SCAN_STATUS_CANCELLED);
+
+	/* switch to next pending scan */
+	scnFsmSteps(prAdapter, SCAN_STATE_IDLE);
+
+	return;
+}
+
+/*----------------------------------------------------------------------------*/
+/*!
 * \brief            Scan Message Parsing (Legacy)
 *
 * \param[in]

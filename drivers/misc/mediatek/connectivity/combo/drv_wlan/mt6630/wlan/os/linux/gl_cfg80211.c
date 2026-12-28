@@ -485,12 +485,14 @@ int mtk_cfg80211_get_station(struct wiphy *wiphy, struct net_device *ndev, u8 *m
 			DBGLOG(REQ, WARN, "last link speed\n");
 			sinfo->txrate.legacy = prGlueInfo->u4LinkSpeedCache;
 		} else {
-			/*
-			   sinfo->filled |= STATION_INFO_TX_BITRATE;
-			 */
 			sinfo->txrate.legacy = u4Rate / 1000;	/* convert from 100bps to 100kbps */
 			prGlueInfo->u4LinkSpeedCache = u4Rate / 1000;
 		}
+		/* Android 9 wificond signal poll requires NL80211_RATE_INFO_BITRATE32;
+		 * without STATION_INFO_TX_BITRATE cfg80211 omits the TX bitrate attribute.
+		 */
+		if (sinfo->txrate.legacy != 0)
+			sinfo->filled |= STATION_INFO_TX_BITRATE;
 	}
 
 	/* 3. fill RSSI */
@@ -706,6 +708,9 @@ int mtk_cfg80211_scan(struct wiphy *wiphy,
 		DBGLOG(REQ, WARN, "scan error:%lx\n", rStatus);
 		return -EINVAL;
 	}
+
+	/* Guarantee cfg80211_scan_done() even if firmware never reports SCAN_DONE */
+	kalStartScanWatchdog(prGlueInfo);
 
 	return 0;
 }

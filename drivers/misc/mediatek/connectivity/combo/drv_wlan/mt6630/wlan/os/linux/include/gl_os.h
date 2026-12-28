@@ -538,6 +538,7 @@
 #include <linux/kernel.h>	/* bitops.h */
 
 #include <linux/timer.h>	/* struct timer_list */
+#include <linux/workqueue.h>	/* struct work_struct */
 #include <linux/jiffies.h>	/* jiffies */
 #include <linux/delay.h>	/* udelay and mdelay macro */
 
@@ -953,6 +954,10 @@ struct _GLUE_INFO_T {
 
 	/* for cfg80211 scan done indication */
 	struct cfg80211_scan_request *prScanRequest;
+
+	/* watchdog to guarantee cfg80211_scan_done() is always called */
+	struct timer_list rScanWatchdogTimer;
+	struct work_struct rScanRecoveryWork;
 
 	/* for cfg80211 scheduled scan */
 	struct cfg80211_sched_scan_request *prSchedScanRequest;

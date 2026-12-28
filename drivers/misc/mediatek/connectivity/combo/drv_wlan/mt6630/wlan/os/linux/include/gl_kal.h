@@ -1439,6 +1439,14 @@ BOOLEAN kalCancelTimer(IN P_GLUE_INFO_T prGlueInfo);
 
 VOID kalScanDone(IN P_GLUE_INFO_T prGlueInfo, IN ENUM_KAL_NETWORK_TYPE_INDEX_T eNetTypeIdx, IN WLAN_STATUS status);
 
+VOID kalScanWatchdogInit(IN P_GLUE_INFO_T prGlueInfo);
+
+VOID kalScanWatchdogUninit(IN P_GLUE_INFO_T prGlueInfo);
+
+VOID kalStartScanWatchdog(IN P_GLUE_INFO_T prGlueInfo);
+
+VOID kalStopScanWatchdog(IN P_GLUE_INFO_T prGlueInfo);
+
 UINT_32 kalRandomNumber(VOID);
 
 VOID kalTimeoutHandler(unsigned long arg);

@@ -1852,6 +1852,7 @@ static int wlanStop(struct net_device *prDev)
 	prGlueInfo = *((P_GLUE_INFO_T *) netdev_priv(prDev));
 
 	/* CFG80211 down */
+	kalStopScanWatchdog(prGlueInfo);
 	GLUE_ACQUIRE_SPIN_LOCK(prGlueInfo, SPIN_LOCK_NET_DEV);
 	if (prGlueInfo->prScanRequest != NULL) {
 		prScanRequest = prGlueInfo->prScanRequest;
@@ -2310,6 +2311,7 @@ static struct wireless_dev *wlanNetCreate(PVOID pvData)
 
 	/* initialize timer for OID timeout checker */
 	kalOsTimerInitialize(prGlueInfo, kalTimeoutHandler);
+	kalScanWatchdogInit(prGlueInfo);
 
 	for (i = 0; i < SPIN_LOCK_NUM; i++) {
 		spin_lock_init(&prGlueInfo->rSpinLock[i]);
@@ -2402,6 +2404,7 @@ static VOID wlanNetDestroy(struct wireless_dev *prWdev)
 
 	/* destroy kal OS timer */
 	kalCancelTimer(prGlueInfo);
+	kalScanWatchdogUninit(prGlueInfo);
 
 	glClearHifInfo(prGlueInfo);
 

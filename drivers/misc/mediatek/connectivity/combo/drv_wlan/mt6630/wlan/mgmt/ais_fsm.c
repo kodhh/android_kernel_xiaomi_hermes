@@ -1923,6 +1923,15 @@ VOID aisFsmSteps(IN P_ADAPTER_T prAdapter, ENUM_AIS_STATE_T eNextState)
 
 			prAisReq = aisFsmGetNextRequest(prAdapter);
 			cnmTimerStopTimer(prAdapter, &prAisFsmInfo->rScanDoneTimer);
+			/* If we enter IDLE while a scan is still marked outstanding,
+			 * complete the pending cfg80211 request and clear the flag;
+			 * otherwise all later scan requests will be dropped as busy.
+			 */
+			if (prConnSettings->fgIsScanReqIssued) {
+				prConnSettings->fgIsScanReqIssued = FALSE;
+				prAisFsmInfo->u4ScanIELength = 0;
+				kalScanDone(prAdapter->prGlueInfo, KAL_NETWORK_TYPE_AIS_INDEX, WLAN_STATUS_SUCCESS);
+			}
 
 			if (prAisReq == NULL || prAisReq->eReqType == AIS_REQUEST_RECONNECT) {
 				if (prConnSettings->fgIsConnReqIssued == TRUE &&
@@ -2587,6 +2596,9 @@ VOID aisFsmRunEventScanDone(IN P_ADAPTER_T prAdapter, IN P_MSG_HDR_T prMsgHdr)
 			break;
 
 		case AIS_STATE_LOOKING_FOR:
+			prConnSettings->fgIsScanReqIssued = FALSE;
+			prAisFsmInfo->u4ScanIELength = 0;
+			kalScanDone(prAdapter->prGlueInfo, KAL_NETWORK_TYPE_AIS_INDEX, WLAN_STATUS_SUCCESS);
 #if CFG_SUPPORT_ROAMING
 			eNextState = aisFsmRoamingScanResultsUpdate(prAdapter);
 #else
@@ -2595,6 +2607,12 @@ VOID aisFsmRunEventScanDone(IN P_ADAPTER_T prAdapter, IN P_MSG_HDR_T prMsgHdr)
 			break;
 
 		default:
+			/* Late scan-done (e.g. after host watchdog abort) in any other
+			 * state must still release the outstanding cfg80211 scan.
+			 */
+			prConnSettings->fgIsScanReqIssued = FALSE;
+			prAisFsmInfo->u4ScanIELength = 0;
+			kalScanDone(prAdapter->prGlueInfo, KAL_NETWORK_TYPE_AIS_INDEX, WLAN_STATUS_SUCCESS);
 			break;
 
 		}
